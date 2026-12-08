@@ -92,7 +92,7 @@ func FirmwareLogState(events []tcg.Event, hash crypto.Hash, registerCfg register
 	if err != nil {
 		joined = errors.Join(joined, err)
 	}
-	sbState, err := SecureBootState(events, registerCfg, opts)
+	sbState, err := SecureBootState(events, hash, registerCfg, opts)
 	if err != nil {
 		joined = errors.Join(joined, err)
 	}
@@ -224,9 +224,9 @@ func matchWellKnown(cert x509.Certificate) (pb.WellKnownCertificate, error) {
 }
 
 // SecureBootState extracts Secure Boot information from a UEFI TCG2
-// firmware event log.
-func SecureBootState(replayEvents []tcg.Event, registerCfg registerConfig, opts Opts) (*pb.SecureBootState, error) {
-	attestSbState, err := ParseSecurebootState(replayEvents, registerCfg, opts)
+// firmware event log. hash is the hash algorithm of the event digests.
+func SecureBootState(replayEvents []tcg.Event, hash crypto.Hash, registerCfg registerConfig, opts Opts) (*pb.SecureBootState, error) {
+	attestSbState, err := ParseSecurebootState(replayEvents, hash, registerCfg, opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse SecureBootState: %v", err)
 	}

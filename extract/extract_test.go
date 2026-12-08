@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"os"
 	"strings"
@@ -1006,10 +1007,10 @@ func TestFirmwareLogStateReportsUnrecognizedEventType(t *testing.T) {
 // SecureBootState acts on the event type, so it has to reject a type it does not
 // know.
 func TestSecureBootStateRejectsUnrecognizedEventType(t *testing.T) {
-	_, events := getTPMELEvents(t)
+	hash, events := getTPMELEvents(t)
 	unrecognized := newEvent(t, TPMRegisterConfig.SecureBootIdx, unrecognizedType, []byte("event data"))
 
-	if _, err := SecureBootState(append(events, unrecognized), TPMRegisterConfig, Opts{}); err == nil ||
+	if _, err := SecureBootState(append(events, unrecognized), hash, TPMRegisterConfig, Opts{}); err == nil ||
 		!strings.Contains(err.Error(), "unrecognised event type") {
 		t.Errorf("SecureBootState() error = %v, want it to report an unrecognised event type", err)
 	}
@@ -1024,5 +1025,66 @@ func TestGrubStateFromTPMLogRejectsUnrecognizedEventType(t *testing.T) {
 	if _, err := GrubStateFromTPMLog(hash, append(events, unrecognized)); err == nil ||
 		!strings.Contains(err.Error(), "expected EV_IPL") {
 		t.Errorf("GrubStateFromTPMLog() error = %v, want it to reject the event type", err)
+	}
+}
+
+func TestParseSecurebootStateRejectsRetypedSeparator(t *testing.T) {
+	cfg := RTMRRegisterConfig
+	registers := []struct {
+		name  string
+		index uint32
+	}{
+		{"secure boot register", cfg.SecureBootIdx},
+		{"firmware driver register", cfg.FirmwareDriverIdx},
+	}
+	for _, reg := range registers {
+		for _, sep := range separatorCases {
+			t.Run(reg.name+"/"+sep.name, func(t *testing.T) {
+				events := getEventsFromLog(t, []tcg.Event{
+					newEvent(t, reg.index, tcg.EFIVariableBoot, sep.data),
+				})
+				if _, err := ParseSecurebootState(events, crypto.SHA256, cfg, Opts{}); !errors.Is(err, errRetypedSeparator) {
+					t.Errorf("ParseSecurebootState() error = %v, want %v", err, errRetypedSeparator)
+				}
+			})
+		}
+	}
+}
+
+// FirmwareLogState must pass its hash on to the Secure Boot parsing.
+func TestFirmwareLogStateRejectsRetypedSecureBootSeparator(t *testing.T) {
+	cfg := RTMRRegisterConfig
+	for _, sep := range separatorCases {
+		t.Run(sep.name, func(t *testing.T) {
+			events := getEventsFromLog(t, []tcg.Event{
+				newEvent(t, cfg.SecureBootIdx, tcg.EFIVariableBoot, sep.data),
+			})
+			want := "failed to parse SecureBootState: MR1 event contains separator data but non-separator type"
+			if _, err := FirmwareLogState(events, crypto.SHA256, cfg, Opts{}); err == nil ||
+				!strings.Contains(err.Error(), want) {
+				t.Errorf("FirmwareLogState() error = %v, want it to contain %q", err, want)
+			}
+		})
+	}
+}
+
+func TestParseSecurebootStateRejectsBadHash(t *testing.T) {
+	// The events have SHA-256 digests.
+	_, events := getTPMELEvents(t)
+	tests := []struct {
+		name    string
+		hash    crypto.Hash
+		wantErr string
+	}{
+		{"no hash", 0, "unavailable hash algorithm"},
+		{"hash of another digest size", crypto.SHA1, "digest is 32 bytes"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseSecurebootState(events, tc.hash, TPMRegisterConfig, Opts{}); err == nil ||
+				!strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("ParseSecurebootState() error = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
 	}
 }

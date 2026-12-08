@@ -16,6 +16,7 @@ package extract
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -77,35 +78,14 @@ const (
 	PciMmioSource
 )
 
-// ParseSecurebootStateLegacy parses a series of events to determine the
-// configuration of secure boot on a device. An error is returned if
-// the state cannot be determined, or if the event log is structured
-// in such a way that it may have been tampered post-execution of
-// platform firmware.
-// ParseSecurebootStateLegacy assumes events are sourced from a TPM event
-// log. It is meant for use with go-attestation.
-func ParseSecurebootStateLegacy(events []tcg.Event) (*SecurebootState, error) {
-	// This algorithm verifies the following:
-	// - All events in PCR 7 have event types which are expected in PCR 7.
-	// - All events are parsable according to their event type.
-	// - All events have digests values corresponding to their data/event type.
-	// - No unverifiable events were present.
-	// - All variables are specified before the separator and never duplicated.
-	// - The SecureBoot variable has a value of 0 or 1.
-	// - If SecureBoot was 1 (enabled), authority events were present indicating
-	//   keys were used to perform verification.
-	// - If SecureBoot was 1 (enabled), platform + exchange + database keys
-	//   were specified.
-	// - No UEFI debugger was attached.
-	return ParseSecurebootState(events, TPMRegisterConfig, Opts{})
-}
-
 // ParseSecurebootState parses a series of events to determine the
 // configuration of secure boot on a device. An error is returned if
 // the state cannot be determined, or if the event log is structured
 // in such a way that it may have been tampered post-execution of
 // platform firmware.
-func ParseSecurebootState(events []tcg.Event, registerCfg registerConfig, opts Opts) (*SecurebootState, error) {
+//
+// hash is the hash algorithm of the event digests. It is required.
+func ParseSecurebootState(events []tcg.Event, hash crypto.Hash, registerCfg registerConfig, opts Opts) (*SecurebootState, error) {
 	var (
 		out            SecurebootState
 		seenSeparator7 bool
@@ -115,9 +95,27 @@ func ParseSecurebootState(events []tcg.Event, registerCfg registerConfig, opts O
 		driverSources  [][]tcg.EFIDevicePathElement
 	)
 
+	if !hash.Available() {
+		return nil, fmt.Errorf("unavailable hash algorithm: %v", hash)
+	}
+	sepInfo := getSeparatorInfo(hash)
+
 	for _, e := range events {
 		if e.MRIndex() != registerCfg.SecureBootIdx && e.MRIndex() != registerCfg.FirmwareDriverIdx {
 			continue
+		}
+
+		// A digest of another size means hash is not the algorithm of this event.
+		if len(e.ReplayedDigest()) != hash.Size() {
+			return nil, fmt.Errorf("event %d: digest is %d bytes, want %d for %v", e.Num(), len(e.ReplayedDigest()), hash.Size(), hash)
+		}
+
+		// The event type is not measured, so we will double check the separator's digest to make sure
+		// it was not retyped.
+		if e.UntrustedType() != tcg.Separator {
+			if _, err := checkIfValidSeparator(e, sepInfo); err != nil {
+				return nil, err
+			}
 		}
 
 		et, err := tcg.UntrustedParseEventType(uint32(e.UntrustedType()))

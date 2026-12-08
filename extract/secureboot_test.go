@@ -62,7 +62,7 @@ func TestSecureBoot(t *testing.T) {
 		t.Fatalf("validating event log: %v", err)
 	}
 
-	sbState, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{})
+	sbState, err := extract.ParseSecurebootState(events, dump.Log.PCRs[0].DigestAlg, extract.TPMRegisterConfig, extract.Opts{})
 	if err != nil {
 		t.Fatalf("ExtractSecurebootState() failed: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestSecureBootBug157(t *testing.T) {
 		t.Fatalf("failed to verify log: %v", err)
 	}
 
-	sbs, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{})
+	sbs, err := extract.ParseSecurebootState(events, crypto.SHA1, extract.TPMRegisterConfig, extract.Opts{})
 	if err != nil {
 		t.Fatalf("failed parsing secureboot state: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestSecureBootOptionRom(t *testing.T) {
 		t.Errorf("failed to verify log: %v", err)
 	}
 
-	sbs, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{})
+	sbs, err := extract.ParseSecurebootState(events, crypto.SHA1, extract.TPMRegisterConfig, extract.Opts{})
 	if err != nil {
 		t.Errorf("failed parsing secureboot state: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestSecureBootEventLogUbuntu(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verifying event log: %v", err)
 	}
-	_, err = extract.ParseSecurebootState(evts, extract.TPMRegisterConfig, extract.Opts{})
+	_, err = extract.ParseSecurebootState(evts, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{})
 	if err != nil {
 		t.Errorf("parsing sb state: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestSecureBootEventLogFedora36(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verifying event log: %v", err)
 	}
-	_, err = extract.ParseSecurebootState(evts, extract.TPMRegisterConfig, extract.Opts{})
+	_, err = extract.ParseSecurebootState(evts, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{})
 	if err != nil {
 		t.Errorf("parsing sb state: %v", err)
 	}
@@ -356,7 +356,7 @@ func TestSecureBootAllowEmptySBVar(t *testing.T) {
 			if tt.allowEmpty {
 				opts.AllowEmptySBVar = true
 			}
-			_, err = extract.ParseSecurebootState(evts, extract.TPMRegisterConfig, opts)
+			_, err = extract.ParseSecurebootState(evts, crypto.SHA256, extract.TPMRegisterConfig, opts)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ParseSecurebootState() = %v, wantErr %v", err, tt.wantErr)
 
@@ -421,7 +421,7 @@ func TestParseSecurebootState_RejectsInvalidDigest(t *testing.T) {
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := extract.ParseSecurebootState([]tcg.Event{tc.event}, extract.TPMRegisterConfig, extract.Opts{})
+			_, err := extract.ParseSecurebootState([]tcg.Event{tc.event}, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{})
 			if err == nil {
 				t.Fatalf("ParseSecurebootState() succeeded, want error for invalid digest")
 			}
@@ -452,7 +452,7 @@ func TestParseSecurebootState_AcceptsExemptDriverDigestMismatch(t *testing.T) {
 			Digest: make([]byte, 32),
 		},
 	}
-	if _, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{}); err != nil {
+	if _, err := extract.ParseSecurebootState(events, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{}); err != nil {
 		t.Fatalf("ParseSecurebootState() failed: %v", err)
 	}
 }
@@ -522,7 +522,7 @@ func TestParseSecurebootState_AcceptsShimTrailingByteWorkaround(t *testing.T) {
 			Digest: digest[:],
 		},
 	}
-	if _, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{}); err != nil {
+	if _, err := extract.ParseSecurebootState(events, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{}); err != nil {
 		t.Fatalf("ParseSecurebootState() failed for shim trailing-byte event: %v", err)
 	}
 }
@@ -542,7 +542,7 @@ func TestParseSecurebootState_RejectsTrailingByteWithoutMissingGUID(t *testing.T
 			Digest: digest[:],
 		},
 	}
-	if _, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{}); err == nil {
+	if _, err := extract.ParseSecurebootState(events, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{}); err == nil {
 		t.Fatal("ParseSecurebootState() succeeded for trailing byte on non-shim event, want digest error")
 	}
 }
@@ -576,7 +576,7 @@ func TestParseSecurebootState_AcceptsErrSigMissingGUID(t *testing.T) {
 			Digest: digest[:],
 		},
 	}
-	out, err := extract.ParseSecurebootState(events, extract.TPMRegisterConfig, extract.Opts{})
+	out, err := extract.ParseSecurebootState(events, crypto.SHA256, extract.TPMRegisterConfig, extract.Opts{})
 	if err != nil {
 		t.Fatalf("ParseSecurebootState() failed: %v", err)
 	}
