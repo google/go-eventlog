@@ -515,6 +515,26 @@ func TestInjectEmptyEventLog(t *testing.T) {
 	}
 }
 
+func TestDigestVerifiedUnreplayedEvent(t *testing.T) {
+	data := []byte("event data")
+	h := crypto.SHA256.New()
+	h.Write(data)
+	el := &EventLog{
+		rawEvents: []rawEvent{{
+			data:    data,
+			digests: []digest{{hash: crypto.SHA256, data: h.Sum(nil)}},
+		}},
+	}
+
+	events := el.Events(register.HashSHA256)
+	if len(events) != 1 {
+		t.Fatalf("el.Events(HashSHA256) returned %d events, want 1", len(events))
+	}
+	if events[0].DigestVerified() {
+		t.Errorf("events[0].DigestVerified() = true, want false")
+	}
+}
+
 func TestAppendEvents(t *testing.T) {
 	base, err := os.ReadFile("../testdata/legacydata/ubuntu_2104_shielded_vm_no_secure_boot_eventlog")
 	if err != nil {

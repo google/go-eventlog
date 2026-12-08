@@ -107,6 +107,11 @@ func (e Event) DigestVerified() bool {
 	if e.digestVerified != UNKNOWN {
 		return e.digestVerified == VERIFIED
 	}
+	// Events that have not been replayed (e.g. from EventLog.Events or
+	// ReplayError.Events) have no associated hash algorithm.
+	if !e.hash.Available() {
+		return false
+	}
 	hasher := e.hash.New()
 	hasher.Write(e.Data)
 	digest := hasher.Sum(nil)
