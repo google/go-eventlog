@@ -23,6 +23,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-eventlog/internal/testutil"
 	"github.com/google/go-eventlog/register"
 	"github.com/google/go-eventlog/testdata"
@@ -179,12 +180,54 @@ func TestParseEventLog2EventSizeZero(t *testing.T) {
 
 	specID := &specIDEvent{
 		algs: []specAlgSize{
-			{ID: uint16(tpm2.AlgSHA256), Size: 32},
+			{ID: tpm2.AlgSHA256, Size: 32, Hash: crypto.SHA256},
 		},
 	}
 
 	if _, err := parseRawEvent2(bytes.NewBuffer(data), specID); err != nil {
 		t.Fatalf("parsing event log: %v", err)
+	}
+}
+
+func TestParseRawEvent2_Unknown16BitAlgDoesNotAlias(t *testing.T) {
+	// 0x010B shares its low byte (0x0B) with tpm2.AlgSHA256.
+	specData := append(
+		[]byte("Spec ID Event03"), 0x0,
+		0x0, 0x0, 0x0, 0x0, // platform class
+		0x0,                // version minor
+		0x2,                // version major
+		0x0,                // errata
+		0x8,                // uintn size
+		0x1, 0x0, 0x0, 0x0, // num algs
+		0x0B, 0x01, // unknown 16-bit algorithm ID 0x010B
+		0x20, 0x0, // size
+		0x0, // vendor info size
+	)
+	specID, err := parseSpecIDEvent(specData)
+	if err != nil {
+		t.Fatalf("parseSpecIDEvent() failed: %v", err)
+	}
+
+	eventData := append(
+		[]byte{
+			0x0, 0x0, 0x0, 0x0, // PCR index
+			0x7, 0x0, 0x0, 0x0, // type
+			0x1, 0x0, 0x0, 0x0, // num digests
+			0x0B, 0x01, // algorithm ID 0x010B
+		},
+		bytes.Repeat([]byte{0xAA}, 32)...,
+	)
+	eventData = append(eventData, 0x0, 0x0, 0x0, 0x0) // event size
+
+	ev, err := parseRawEvent2(bytes.NewBuffer(eventData), specID)
+	if err != nil {
+		t.Fatalf("parseRawEvent2() failed: %v", err)
+	}
+	if len(ev.digests) != 1 {
+		t.Fatalf("parseRawEvent2() returned %d digests, want 1", len(ev.digests))
+	}
+	if ev.digests[0].hash != 0 {
+		t.Errorf("ev.digests[0].hash = %v, want 0", ev.digests[0].hash)
 	}
 }
 
@@ -210,7 +253,7 @@ func TestParseSpecIDEvent(t *testing.T) {
 	tests := []struct {
 		name    string
 		data    []byte
-		want    []uint16
+		want    []specAlgSize
 		wantErr bool
 	}{
 		{
@@ -228,7 +271,9 @@ func TestParseSpecIDEvent(t *testing.T) {
 				0x2, // vendor info size
 				0x0, 0x0,
 			),
-			want: []uint16{0x0004},
+			want: []specAlgSize{
+				{ID: tpm2.AlgSHA1, Size: 20, Hash: crypto.SHA1},
+			},
 		},
 		{
 			name: "sha1_and_sha256",
@@ -247,7 +292,10 @@ func TestParseSpecIDEvent(t *testing.T) {
 				0x2, // vendor info size
 				0x0, 0x0,
 			),
-			want: []uint16{0x0004, 0x000B},
+			want: []specAlgSize{
+				{ID: tpm2.AlgSHA1, Size: 20, Hash: crypto.SHA1},
+				{ID: tpm2.AlgSHA256, Size: 32, Hash: crypto.SHA256},
+			},
 		},
 		{
 			name: "invalid_version",
@@ -285,35 +333,129 @@ func TestParseSpecIDEvent(t *testing.T) {
 			),
 			wantErr: true,
 		},
+		{
+			name: "duplicate_algs",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x2, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x0, // SHA256
+				0x20, 0x0, // size
+				0x0B, 0x0, // SHA256
+				0x20, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "invalid_sha256_size",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x0, // SHA256
+				0xff, 0xff, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "invalid_sha512_size",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x0D, 0x0, // SHA512
+				0x20, 0x0, // wrong size (32 instead of 64)
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "zero_size_unknown_alg",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x12, 0x0, // SM3_256
+				0x0, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "sha256_and_unknown_alg",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x2, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x0, // SHA256
+				0x20, 0x0, // size
+				0x12, 0x0, // SM3_256
+				0x20, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			want: []specAlgSize{
+				{ID: tpm2.AlgSHA256, Size: 32, Hash: crypto.SHA256},
+				{ID: 0x0012, Size: 32, Hash: 0},
+			},
+		},
+		{
+			name: "unknown_16bit_alg",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x01, // 0x010B, shares low byte with SHA256
+				0x20, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			want: []specAlgSize{
+				{ID: 0x010B, Size: 32, Hash: 0},
+			},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			spec, err := parseSpecIDEvent(test.data)
-			var algs []uint16
 			if (err != nil) != test.wantErr {
-				t.Fatalf("parsing spec, wantErr=%t, got=%v", test.wantErr, err)
+				t.Fatalf("parseSpecIDEvent() error = %v, wantErr = %t", err, test.wantErr)
 			}
 			if err != nil {
 				return
 			}
-			algsEq := func(want, got []uint16) bool {
-				if len(got) != len(want) {
-					return false
-				}
-				for i, alg := range got {
-					if want[i] != alg {
-						return false
-					}
-				}
-				return true
-			}
-
-			for _, alg := range spec.algs {
-				algs = append(algs, alg.ID)
-			}
-
-			if !algsEq(test.want, algs) {
-				t.Errorf("algorithms, got=%x, want=%x", spec.algs, test.want)
+			if diff := cmp.Diff(test.want, spec.algs); diff != "" {
+				t.Errorf("parseSpecIDEvent() algorithms mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

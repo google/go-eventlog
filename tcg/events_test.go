@@ -51,7 +51,7 @@ func TestParseRawEvent2KeepsUnrecognizedType(t *testing.T) {
 	binary.Write(&log, binary.LittleEndian, uint32(len(data)))
 	log.Write(data)
 
-	specID := &specIDEvent{algs: []specAlgSize{{ID: uint16(tpm2.AlgSHA256), Size: 32}}}
+	specID := &specIDEvent{algs: []specAlgSize{{ID: tpm2.AlgSHA256, Size: 32, Hash: crypto.SHA256}}}
 	event, err := parseRawEvent2(bytes.NewBuffer(log.Bytes()), specID)
 	if err != nil {
 		t.Fatalf("parseRawEvent2() error = %v", err)

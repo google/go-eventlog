@@ -197,7 +197,7 @@ func ParseEventLog(measurementLog []byte, parseOpts ParseOpts) (*EventLog, error
 			return nil, fmt.Errorf("failed to parse spec ID event: %v", err)
 		}
 		for _, alg := range specID.algs {
-			switch tpm2.Algorithm(alg.ID) {
+			switch alg.ID {
 			case tpm2.AlgSHA1:
 				el.Algs = append(el.Algs, register.HashSHA1)
 			case tpm2.AlgSHA256:
@@ -479,8 +479,9 @@ type specIDEvent struct {
 }
 
 type specAlgSize struct {
-	ID   uint16
+	ID   tpm2.Algorithm
 	Size uint16
+	Hash crypto.Hash
 }
 
 // Expected values for various Spec ID Event fields.
@@ -531,13 +532,33 @@ func parseSpecIDEvent(b []byte) (*specIDEvent, error) {
 	// TODO(ericchiang): Check errata? Or do we expect that to change in ways
 	// we're okay with?
 
-	specAlg := specAlgSize{}
+	var rawAlg struct {
+		ID   uint16
+		Size uint16
+	}
 	e := specIDEvent{}
+	seenAlgs := make(map[tpm2.Algorithm]bool)
 	for i := 0; i < int(header.NumAlgs); i++ {
-		if err := binary.Read(r, binary.LittleEndian, &specAlg); err != nil {
+		if err := binary.Read(r, binary.LittleEndian, &rawAlg); err != nil {
 			return nil, fmt.Errorf("reading algorithm: %v", err)
 		}
-		e.algs = append(e.algs, specAlg)
+		algID := tpm2.Algorithm(rawAlg.ID)
+		if seenAlgs[algID] {
+			return nil, fmt.Errorf("duplicate algorithm ID %#04x in spec id event", rawAlg.ID)
+		}
+		seenAlgs[algID] = true
+		if rawAlg.Size == 0 {
+			return nil, fmt.Errorf("invalid digest size 0 for algorithm ID %#04x", rawAlg.ID)
+		}
+		h, err := algID.Hash()
+		if err == nil && int(rawAlg.Size) != h.Size() {
+			return nil, fmt.Errorf("invalid digest size for algorithm ID %#04x: got %d, want %d", rawAlg.ID, rawAlg.Size, h.Size())
+		}
+		e.algs = append(e.algs, specAlgSize{
+			ID:   algID,
+			Size: rawAlg.Size,
+			Hash: h,
+		})
 	}
 
 	var vendorInfoSize uint8
@@ -710,14 +731,15 @@ func parseRawEvent2(r *bytes.Buffer, specID *specIDEvent) (event rawEvent, err e
 		var digest digest
 
 		for _, alg := range specID.algs {
-			if alg.ID != algID {
+			if alg.ID != tpm2.Algorithm(algID) {
 				continue
 			}
 			if r.Len() < int(alg.Size) {
 				return event, fmt.Errorf("reading digest: %v", io.ErrUnexpectedEOF)
 			}
 			digest.data = make([]byte, alg.Size)
-			digest.hash = register.HashAlg(alg.ID).CryptoHash()
+			digest.hash = alg.Hash
+			break
 		}
 		if len(digest.data) == 0 {
 			digest.data = make([]byte, 8)
