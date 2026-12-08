@@ -353,6 +353,26 @@ func TestEBSVerifyWorkaround(t *testing.T) {
 	}
 }
 
+func TestInjectEmptyEventLog(t *testing.T) {
+	base := &EventLog{Algs: []register.HashAlg{register.HashSHA256}}
+	for _, wkrd := range EventlogWorkarounds {
+		t.Run(wkrd.id, func(t *testing.T) {
+			el := base.clone()
+			if err := wkrd.apply(el); err != nil {
+				t.Fatalf("workaround %q failed on empty event log: %v", wkrd.id, err)
+			}
+			if len(el.rawEvents) == 0 {
+				t.Fatalf("workaround %q injected 0 events, want non-empty log", wkrd.id)
+			}
+			for i, ev := range el.rawEvents {
+				if ev.sequence != i {
+					t.Errorf("rawEvents[%d].sequence = %d, want %d", i, ev.sequence, i)
+				}
+			}
+		})
+	}
+}
+
 func TestAppendEvents(t *testing.T) {
 	base, err := os.ReadFile("../testdata/legacydata/ubuntu_2104_shielded_vm_no_secure_boot_eventlog")
 	if err != nil {

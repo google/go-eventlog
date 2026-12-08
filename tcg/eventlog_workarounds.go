@@ -41,10 +41,14 @@ func inject2(e *EventLog, pcr int, data1, data2 string) error {
 
 // inject appends a new event into the event log.
 func inject(e *EventLog, pcr int, data string) error {
+	seq := 0
+	if len(e.rawEvents) > 0 {
+		seq = e.rawEvents[len(e.rawEvents)-1].sequence + 1
+	}
 	evt := rawEvent{
 		data:     []byte(data),
 		index:    pcr,
-		sequence: e.rawEvents[len(e.rawEvents)-1].sequence + 1,
+		sequence: seq,
 	}
 	for _, alg := range e.Algs {
 		h := alg.CryptoHash().New()
