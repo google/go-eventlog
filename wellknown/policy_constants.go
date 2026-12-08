@@ -102,19 +102,24 @@ func ConvertSCRTMVersionToGCEFirmwareVersion(version []byte) (uint32, error) {
 		return 0, errors.New("prefix for GCE version is missing")
 	}
 	asciiVersion := []byte{}
-	for i, b := range version[prefixLen:] {
-		// Skip the UCS-2 null bytes and the null terminator
-		if b == '\x00' {
-			continue
-		}
-		// All odd bytes in our UCS-2 string should be Null
-		if i%2 != 0 {
+	ucs2Version := version[prefixLen:]
+	for i := 0; i < len(ucs2Version); i += 2 {
+		lo, hi := ucs2Version[i], ucs2Version[i+1]
+		// The high byte of each little-endian UCS-2 code unit must be null.
+		if hi != '\x00' {
 			return 0, errors.New("invalid UCS-2 in the version string")
 		}
-		asciiVersion = append(asciiVersion, b)
+		// A null code unit is the terminator, which must be the last code unit.
+		if lo == '\x00' {
+			if i+2 != len(ucs2Version) {
+				return 0, errors.New("unexpected data after null terminator in the version string")
+			}
+			break
+		}
+		asciiVersion = append(asciiVersion, lo)
 	}
 
-	versionNum, err := strconv.Atoi(string(asciiVersion))
+	versionNum, err := strconv.ParseUint(string(asciiVersion), 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("when parsing GCE firmware version: %w", err)
 	}
@@ -130,7 +135,7 @@ func ConvertGCEFirmwareVersionToSCRTMVersion(version uint32) []byte {
 		return []byte{}
 	}
 	versionString := GceVirtualFirmwarePrefix
-	for _, b := range []byte(strconv.Itoa(int(version))) {
+	for _, b := range []byte(strconv.FormatUint(uint64(version), 10)) {
 		// Convert ACSII to little-endian UCS-2
 		versionString = append(versionString, b, 0)
 	}
