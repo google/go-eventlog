@@ -107,6 +107,11 @@ func (e Event) DigestVerified() bool {
 	if e.digestVerified != UNKNOWN {
 		return e.digestVerified == VERIFIED
 	}
+	// Events that have not been replayed (e.g. from EventLog.Events or
+	// ReplayError.Events) have no associated hash algorithm.
+	if !e.hash.Available() {
+		return false
+	}
 	hasher := e.hash.New()
 	hasher.Write(e.Data)
 	digest := hasher.Sum(nil)
@@ -533,9 +538,25 @@ func parseSpecIDEvent(b []byte) (*specIDEvent, error) {
 
 	specAlg := specAlgSize{}
 	e := specIDEvent{}
+	seenAlgs := make(map[uint16]bool)
 	for i := 0; i < int(header.NumAlgs); i++ {
 		if err := binary.Read(r, binary.LittleEndian, &specAlg); err != nil {
 			return nil, fmt.Errorf("reading algorithm: %v", err)
+		}
+		// register.HashAlg is a uint8, so reject larger IDs that would be truncated.
+		if specAlg.ID > 0xff {
+			return nil, fmt.Errorf("unsupported algorithm ID %#04x in spec id event", specAlg.ID)
+		}
+		if seenAlgs[specAlg.ID] {
+			return nil, fmt.Errorf("duplicate algorithm ID %#04x in spec id event", specAlg.ID)
+		}
+		seenAlgs[specAlg.ID] = true
+		if specAlg.Size == 0 {
+			return nil, fmt.Errorf("invalid digest size 0 for algorithm ID %#04x", specAlg.ID)
+		}
+		// For known hash algorithms, the digest size must match the algorithm.
+		if h := register.HashAlg(specAlg.ID).CryptoHash(); h != 0 && int(specAlg.Size) != h.Size() {
+			return nil, fmt.Errorf("invalid digest size for algorithm ID %#04x: got %d, want %d", specAlg.ID, specAlg.Size, h.Size())
 		}
 		e.algs = append(e.algs, specAlg)
 	}
@@ -718,6 +739,7 @@ func parseRawEvent2(r *bytes.Buffer, specID *specIDEvent) (event rawEvent, err e
 			}
 			digest.data = make([]byte, alg.Size)
 			digest.hash = register.HashAlg(alg.ID).CryptoHash()
+			break
 		}
 		if len(digest.data) == 0 {
 			digest.data = make([]byte, 8)

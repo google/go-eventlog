@@ -285,6 +285,95 @@ func TestParseSpecIDEvent(t *testing.T) {
 			),
 			wantErr: true,
 		},
+		{
+			name: "duplicate_algs",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x2, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x0, // SHA256
+				0x20, 0x0, // size
+				0x0B, 0x0, // SHA256
+				0x20, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "invalid_sha256_size",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x0, // SHA256
+				0xff, 0xff, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "alg_id_exceeds_uint8",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x01, // 0x010B, truncates to SHA256
+				0x20, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "zero_size_unknown_alg",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x1, 0x0, 0x0, 0x0, // num algs
+				0x12, 0x0, // SM3_256
+				0x0, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			wantErr: true,
+		},
+		{
+			name: "sha256_and_unknown_alg",
+			data: append(
+				[]byte("Spec ID Event03"), 0x0,
+				0x0, 0x0, 0x0, 0x0, // platform class
+				0x0,                // version minor
+				0x2,                // version major
+				0x0,                // errata
+				0x8,                // uintn size
+				0x2, 0x0, 0x0, 0x0, // num algs
+				0x0B, 0x0, // SHA256
+				0x20, 0x0, // size
+				0x12, 0x0, // SM3_256
+				0x20, 0x0, // size
+				0x2, // vendor info size
+				0x0, 0x0,
+			),
+			want: []uint16{0x000B, 0x0012},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -350,6 +439,36 @@ func TestEBSVerifyWorkaround(t *testing.T) {
 	}
 	if _, err := el.Verify(pcr5); err != nil {
 		t.Errorf("Verify() failed: %v", err)
+	}
+}
+
+func TestInjectEmptyEventLog(t *testing.T) {
+	el := &EventLog{Algs: []register.HashAlg{register.HashSHA256}}
+	for _, wkrd := range EventlogWorkarounds {
+		if err := wkrd.apply(el.clone()); err == nil {
+			t.Errorf("workaround %q on empty event log succeeded, want error", wkrd.id)
+		}
+	}
+}
+
+func TestDigestVerifiedUnreplayedEvent(t *testing.T) {
+	elr, err := os.ReadFile("../testdata/legacydata/ebs_event_missing_eventlog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	el, err := ParseEventLog(elr, ParseOpts{})
+	if err != nil {
+		t.Fatalf("ParseEventLog() failed: %v", err)
+	}
+	events := el.Events(register.HashSHA256)
+	if len(events) == 0 {
+		t.Fatal("Events() returned no events")
+	}
+	for _, e := range events {
+		// Unreplayed events have no hash algorithm and must not panic.
+		if e.DigestVerified() {
+			t.Errorf("DigestVerified() = true for unreplayed event %d, want false", e.Num())
+		}
 	}
 }
 
