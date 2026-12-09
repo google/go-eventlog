@@ -135,7 +135,9 @@ func ConvertGCEFirmwareVersionToSCRTMVersion(version uint32) []byte {
 		return []byte{}
 	}
 	versionString := GceVirtualFirmwarePrefix
-	for _, b := range []byte(strconv.Itoa(int(version))) {
+	// Use FormatUint rather than Itoa(int(version)): int is 32 bits on some
+	// platforms, where versions above math.MaxInt32 would become negative.
+	for _, b := range []byte(strconv.FormatUint(uint64(version), 10)) {
 		// Convert ACSII to little-endian UCS-2
 		versionString = append(versionString, b, 0)
 	}
