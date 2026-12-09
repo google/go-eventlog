@@ -14,6 +14,8 @@
 
 package tcg
 
+import "errors"
+
 type elWorkaround struct {
 	id          string
 	affectedPCR int
@@ -41,6 +43,9 @@ func inject2(e *EventLog, pcr int, data1, data2 string) error {
 
 // inject appends a new event into the event log.
 func inject(e *EventLog, pcr int, data string) error {
+	if len(e.rawEvents) == 0 {
+		return errors.New("cannot inject event into an empty event log")
+	}
 	evt := rawEvent{
 		data:     []byte(data),
 		index:    pcr,

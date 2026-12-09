@@ -110,51 +110,219 @@ func signatureListBuffer(t *testing.T, hdr efiSignatureListHeader, payloadLen in
 	return buf.Bytes()
 }
 
-func TestParseEfiSignatureListRejectsSignatureSizeTooSmall(t *testing.T) {
-	b := signatureListBuffer(t, efiSignatureListHeader{
-		SignatureType:       hashSHA256SigGUID,
-		SignatureListSize:   44,
-		SignatureHeaderSize: 0,
-		SignatureSize:       0,
-	}, 16)
-	if _, _, err := parseEfiSignatureList(b); err == nil || !strings.Contains(err.Error(), "signature size too small") {
-		t.Errorf("parseEfiSignatureList error = %v, want error containing %q", err, "signature size too small")
+// signatureList encodes a single EFI_SIGNATURE_LIST with the given type,
+// signature header, signature size, and signature entries.
+func signatureList(t *testing.T, sigType efiGUID, sigHeader []byte, sigSize uint32, entries ...[]byte) []byte {
+	t.Helper()
+	payload := new(bytes.Buffer)
+	payload.Write(sigHeader)
+	for _, e := range entries {
+		payload.Write(e)
 	}
+	b := signatureListBuffer(t, efiSignatureListHeader{
+		SignatureType:       sigType,
+		SignatureListSize:   uint32(28 + payload.Len()),
+		SignatureHeaderSize: uint32(len(sigHeader)),
+		SignatureSize:       sigSize,
+	}, 0)
+	return append(b, payload.Bytes()...)
 }
 
-func TestParseEfiSignatureListRejectsSignatureListSizeSmallerThanHeader(t *testing.T) {
-	b := signatureListBuffer(t, efiSignatureListHeader{
-		SignatureType:       hashSHA256SigGUID,
-		SignatureListSize:   27,
-		SignatureHeaderSize: 0,
-		SignatureSize:       48,
-	}, 48)
-	if _, _, err := parseEfiSignatureList(b); err == nil || !strings.Contains(err.Error(), "signature list too small") {
-		t.Errorf("parseEfiSignatureList error = %v, want error containing %q", err, "signature list too small")
+func TestParseEfiSignatureList(t *testing.T) {
+	tests := []struct {
+		name string
+		// input builds the EFI signature list bytes to parse.
+		input func(t *testing.T) []byte
+		// wantErr is a substring of the expected error, or empty if no error is
+		// expected.
+		wantErr    string
+		wantHashes [][]byte
+	}{
+		{
+			name:  "empty",
+			input: func(*testing.T) []byte { return nil },
+		},
+		{
+			name: "skips_signature_header",
+			input: func(t *testing.T) []byte {
+				// Each EFI_SIGNATURE_DATA entry is a 16-byte zero owner GUID
+				// followed by a 32-byte SHA256 hash.
+				return append(
+					signatureList(t, hashSHA256SigGUID, bytes.Repeat([]byte{0xAA}, 8), 48,
+						append(make([]byte, 16), bytes.Repeat([]byte{0x01}, 32)...),
+						append(make([]byte, 16), bytes.Repeat([]byte{0x02}, 32)...)),
+					signatureList(t, hashSHA256SigGUID, nil, 48,
+						append(make([]byte, 16), bytes.Repeat([]byte{0x03}, 32)...))...,
+				)
+			},
+			wantHashes: [][]byte{
+				bytes.Repeat([]byte{0x01}, 32),
+				bytes.Repeat([]byte{0x02}, 32),
+				bytes.Repeat([]byte{0x03}, 32),
+			},
+		},
+		{
+			name:    "truncated_buffer",
+			input:   func(*testing.T) []byte { return make([]byte, 20) },
+			wantErr: "buffer too small",
+		},
+		{
+			name: "signature_size_too_small",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 44,
+					SignatureSize:     0,
+				}, 16)
+			},
+			wantErr: "signature size too small",
+		},
+		{
+			name: "signature_list_size_smaller_than_header",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 27,
+					SignatureSize:     48,
+				}, 48)
+			},
+			wantErr: "signature list too small",
+		},
+		{
+			name: "signature_size_exceeding_payload",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 44,
+					SignatureSize:     48,
+				}, 48)
+			},
+			wantErr: "exceeds signature list payload",
+		},
+		{
+			name: "payload_exceeding_buffer",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 100,
+					SignatureSize:     48,
+				}, 10)
+			},
+			wantErr: "exceeds remaining buffer",
+		},
+		{
+			// List 1 claims a 20-byte payload but a 48-byte SignatureSize.
+			// Previously, this swallowed the header of the following (unhandled
+			// SHA512) list.
+			name: "cross_list_over_read",
+			input: func(t *testing.T) []byte {
+				return append(
+					signatureListBuffer(t, efiSignatureListHeader{
+						SignatureType:     hashSHA256SigGUID,
+						SignatureListSize: 48,
+						SignatureSize:     48,
+					}, 20),
+					signatureListBuffer(t, efiSignatureListHeader{
+						SignatureType:     hashSHA512SigGUID,
+						SignatureListSize: 28,
+						SignatureSize:     80,
+					}, 0)...,
+				)
+			},
+			wantErr: "exceeds signature list payload",
+		},
+		{
+			name: "misaligned_payload",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 28 + 68,
+					SignatureSize:     48,
+				}, 68)
+			},
+			wantErr: "not a multiple",
+		},
+		{
+			name: "signature_header_exceeding_list",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:       hashSHA256SigGUID,
+					SignatureListSize:   28 + 48,
+					SignatureHeaderSize: 49,
+					SignatureSize:       48,
+				}, 48)
+			},
+			wantErr: "signature header size",
+		},
+		{
+			name: "sha256_signature_size_16",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 28 + 16,
+					SignatureSize:     16,
+				}, 16)
+			},
+			wantErr: "signature size too small",
+		},
+		{
+			name: "sha256_signature_size_17",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 28 + 17,
+					SignatureSize:     17,
+				}, 17)
+			},
+			wantErr: "invalid signature size for SHA256",
+		},
+		{
+			name: "sha256_signature_size_32",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 28 + 32,
+					SignatureSize:     32,
+				}, 32)
+			},
+			wantErr: "invalid signature size for SHA256",
+		},
+		{
+			name: "sha256_signature_size_64",
+			input: func(t *testing.T) []byte {
+				return signatureListBuffer(t, efiSignatureListHeader{
+					SignatureType:     hashSHA256SigGUID,
+					SignatureListSize: 28 + 64,
+					SignatureSize:     64,
+				}, 64)
+			},
+			wantErr: "invalid signature size for SHA256",
+		},
 	}
-}
-
-func TestParseEfiSignatureListRejectsSignatureSizeExceedingListSize(t *testing.T) {
-	b := signatureListBuffer(t, efiSignatureListHeader{
-		SignatureType:       hashSHA256SigGUID,
-		SignatureListSize:   44,
-		SignatureHeaderSize: 0,
-		SignatureSize:       48,
-	}, 48)
-	if _, _, err := parseEfiSignatureList(b); err == nil || !strings.Contains(err.Error(), "exceeds signature list size") {
-		t.Errorf("parseEfiSignatureList error = %v, want error containing %q", err, "exceeds signature list size")
-	}
-}
-
-func TestParseEfiSignatureListRejectsPayloadExceedingBuffer(t *testing.T) {
-	b := signatureListBuffer(t, efiSignatureListHeader{
-		SignatureType:       hashSHA256SigGUID,
-		SignatureListSize:   100,
-		SignatureHeaderSize: 0,
-		SignatureSize:       48,
-	}, 10)
-	if _, _, err := parseEfiSignatureList(b); err == nil || !strings.Contains(err.Error(), "exceeds remaining buffer") {
-		t.Errorf("parseEfiSignatureList error = %v, want error containing %q", err, "exceeds remaining buffer")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			certs, hashes, err := parseEfiSignatureList(tc.input(t))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("parseEfiSignatureList() error = %v, want error containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("parseEfiSignatureList() failed: %v", err)
+			}
+			if len(certs) != 0 {
+				t.Errorf("parseEfiSignatureList() returned %d certs, want 0", len(certs))
+			}
+			if len(hashes) != len(tc.wantHashes) {
+				t.Errorf("parseEfiSignatureList() returned %d hashes, want %d", len(hashes), len(tc.wantHashes))
+			}
+			for i := range tc.wantHashes {
+				if !bytes.Equal(hashes[i], tc.wantHashes[i]) {
+					t.Errorf("hashes[%d] = %x, want %x", i, hashes[i], tc.wantHashes[i])
+				}
+			}
+		})
 	}
 }
 

@@ -16,6 +16,7 @@ package tcg
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
@@ -437,13 +438,6 @@ func unicodeNameEquals(v UEFIVariableData, comp []uint16) bool {
 	return true
 }
 
-// efiSignatureData represents the EFI_SIGNATURE_DATA type.
-// See section "31.4.1 Signature Database" in the specification for more information.
-type efiSignatureData struct {
-	SignatureOwner efiGUID
-	SignatureData  []byte // []int8
-}
-
 // efiSignatureList represents the EFI_SIGNATURE_LIST type.
 // See section "31.4.1 Signature Database" in the specification for more information.
 type efiSignatureListHeader struct {
@@ -463,9 +457,20 @@ type efiSignatureList struct {
 // The structure and related GUIDs are defined at:
 // https://uefi.org/sites/default/files/resources/UEFI_Spec_2_8_final.pdf#page=1790
 func parseEfiSignatureList(b []byte) ([]x509.Certificate, [][]byte, error) {
-	if len(b) < 28 {
+	if len(b) == 0 {
 		// Being passed an empty signature list here appears to be valid
 		return nil, nil, nil
+	}
+	// An EFI_SIGNATURE_LIST header is 28 bytes: a 16-byte SignatureType GUID
+	// followed by 3 uint32 size fields. See:
+	// https://uefi.org/specs/UEFI/2.9_A/32_Secure_Boot_and_Driver_Signing.html#efi-signature-list
+	const sigListHeaderSize = 28
+	// Each EFI_SIGNATURE_DATA element begins with a 16-byte SignatureOwner GUID.
+	// See:
+	// https://uefi.org/specs/UEFI/2.9_A/32_Secure_Boot_and_Driver_Signing.html#efi-signature-data
+	const sigOwnerSize = 16
+	if len(b) < sigListHeaderSize {
+		return nil, nil, fmt.Errorf("signature list buffer too small: %d < %d", len(b), sigListHeaderSize)
 	}
 	signatures := efiSignatureList{}
 	buf := bytes.NewReader(b)
@@ -484,60 +489,59 @@ func parseEfiSignatureList(b []byte) ([]x509.Certificate, [][]byte, error) {
 		if signatures.Header.SignatureListSize > maxDataLen {
 			return nil, nil, fmt.Errorf("signature list too large: %d > %d", signatures.Header.SignatureListSize, maxDataLen)
 		}
-		// An EFI_SIGNATURE_LIST header is 28 bytes: a 16-byte SignatureType GUID
-		// followed by 3 uint32 size fields. See:
-		// https://uefi.org/specs/UEFI/2.9_A/32_Secure_Boot_and_Driver_Signing.html#efi-signature-list
-		if signatures.Header.SignatureListSize < 28 {
-			return nil, nil, fmt.Errorf("signature list too small: %d < 28", signatures.Header.SignatureListSize)
+		if signatures.Header.SignatureListSize < sigListHeaderSize {
+			return nil, nil, fmt.Errorf("signature list too small: %d < %d", signatures.Header.SignatureListSize, sigListHeaderSize)
 		}
-		if int(signatures.Header.SignatureListSize-28) > buf.Len() {
-			return nil, nil, fmt.Errorf("signature list payload %d exceeds remaining buffer %d", signatures.Header.SignatureListSize-28, buf.Len())
+		listBodySize := signatures.Header.SignatureListSize - sigListHeaderSize
+		if int(listBodySize) > buf.Len() {
+			return nil, nil, fmt.Errorf("signature list payload %d exceeds remaining buffer %d", listBodySize, buf.Len())
 		}
-		// Each EFI_SIGNATURE_DATA element begins with a 16-byte SignatureOwner GUID.
-		// SignatureSize must be at least 16 to prevent underflowing SignatureSize-16. See:
-		// https://uefi.org/specs/UEFI/2.9_A/32_Secure_Boot_and_Driver_Signing.html#efi-signature-data
-		if signatures.Header.SignatureSize < 16 {
-			return nil, nil, fmt.Errorf("signature size too small: %d < 16", signatures.Header.SignatureSize)
+		if signatures.Header.SignatureHeaderSize > listBodySize {
+			return nil, nil, fmt.Errorf("signature header size %d exceeds signature list payload %d", signatures.Header.SignatureHeaderSize, listBodySize)
 		}
-		if signatures.Header.SignatureSize > signatures.Header.SignatureListSize {
-			return nil, nil, fmt.Errorf("signature size %d exceeds signature list size %d", signatures.Header.SignatureSize, signatures.Header.SignatureListSize)
+		// SignatureSize must be larger than the SignatureOwner GUID so that each
+		// signature carries data (and to prevent underflowing SignatureSize-16).
+		if signatures.Header.SignatureSize <= sigOwnerSize {
+			return nil, nil, fmt.Errorf("signature size too small: %d <= %d", signatures.Header.SignatureSize, sigOwnerSize)
 		}
+		payloadSize := listBodySize - signatures.Header.SignatureHeaderSize
+		if payloadSize != 0 && signatures.Header.SignatureSize > payloadSize {
+			return nil, nil, fmt.Errorf("signature size %d exceeds signature list payload %d", signatures.Header.SignatureSize, payloadSize)
+		}
+		if payloadSize%signatures.Header.SignatureSize != 0 {
+			return nil, nil, fmt.Errorf("signature list payload %d is not a multiple of signature size %d", payloadSize, signatures.Header.SignatureSize)
+		}
+
+		// Read the current list's SignatureHeader and signatures into a bounded
+		// buffer so that parsing can never read into the next signature list.
+		listBody := make([]byte, listBodySize)
+		if _, err := io.ReadFull(buf, listBody); err != nil {
+			return nil, nil, err
+		}
+		// The SignatureHeader is opaque for the signature types handled below.
+		sigPayload := listBody[signatures.Header.SignatureHeaderSize:]
 
 		signatureType := signatures.Header.SignatureType
 		switch signatureType {
 		case certX509SigGUID: // X509 certificate
-			for sigOffset := 0; uint32(sigOffset) < signatures.Header.SignatureListSize-28; {
-				signature := efiSignatureData{}
-				signature.SignatureData = make([]byte, signatures.Header.SignatureSize-16)
-				err := binary.Read(buf, binary.LittleEndian, &signature.SignatureOwner)
+			for sigOffset := uint32(0); sigOffset < payloadSize; sigOffset += signatures.Header.SignatureSize {
+				// Skip the SignatureOwner GUID.
+				sigData := sigPayload[sigOffset+sigOwnerSize : sigOffset+signatures.Header.SignatureSize]
+				cert, err := x509.ParseCertificate(sigData)
 				if err != nil {
 					return nil, nil, err
 				}
-				err = binary.Read(buf, binary.LittleEndian, &signature.SignatureData)
-				if err != nil {
-					return nil, nil, err
-				}
-				cert, err := x509.ParseCertificate(signature.SignatureData)
-				if err != nil {
-					return nil, nil, err
-				}
-				sigOffset += int(signatures.Header.SignatureSize)
 				certificates = append(certificates, *cert)
 			}
 		case hashSHA256SigGUID: // SHA256
-			for sigOffset := 0; uint32(sigOffset) < signatures.Header.SignatureListSize-28; {
-				signature := efiSignatureData{}
-				signature.SignatureData = make([]byte, signatures.Header.SignatureSize-16)
-				err := binary.Read(buf, binary.LittleEndian, &signature.SignatureOwner)
-				if err != nil {
-					return nil, nil, err
-				}
-				err = binary.Read(buf, binary.LittleEndian, &signature.SignatureData)
-				if err != nil {
-					return nil, nil, err
-				}
-				hashes = append(hashes, signature.SignatureData)
-				sigOffset += int(signatures.Header.SignatureSize)
+			if signatures.Header.SignatureSize != sigOwnerSize+sha256.Size {
+				return nil, nil, fmt.Errorf("invalid signature size for SHA256 hash: got %d, want %d", signatures.Header.SignatureSize, sigOwnerSize+sha256.Size)
+			}
+			for sigOffset := uint32(0); sigOffset < payloadSize; sigOffset += signatures.Header.SignatureSize {
+				// Skip the SignatureOwner GUID.
+				hash := make([]byte, sha256.Size)
+				copy(hash, sigPayload[sigOffset+sigOwnerSize:sigOffset+signatures.Header.SignatureSize])
+				hashes = append(hashes, hash)
 			}
 		case keyRSA2048SigGUID:
 			err = errors.New("unhandled RSA2048 key")
