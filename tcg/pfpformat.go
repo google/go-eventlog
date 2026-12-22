@@ -22,10 +22,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"sort"
-	"strings"
 
+	"github.com/google/go-eventlog/internal/replay"
 	pb "github.com/google/go-eventlog/proto/state"
 	"github.com/google/go-eventlog/register"
 	"github.com/google/go-tpm/legacy/tpm2"
@@ -334,28 +335,28 @@ func (e *EventLog) verify(mrs []register.MR) ([]Event, error) {
 	}
 	return events, nil
 }
-func extend(pcr register.MR, replay []byte, e rawEvent, locality byte) (pcrDigest []byte, eventDigest []byte, err error) {
-	h := pcr.DgstAlg()
+func extend(hasher hash.Hash, pcr register.MR, replayed []byte, e rawEvent, locality byte) (pcrDigest []byte, eventDigest []byte, err error) {
+	alg := pcr.DgstAlg()
 
 	for _, digest := range e.digests {
-		if digest.hash != pcr.DgstAlg() {
+		if digest.hash != alg {
 			continue
 		}
 		if len(digest.data) != len(pcr.Dgst()) {
 			return nil, nil, fmt.Errorf("digest data length (%d) doesn't match PCR digest length (%d)", len(digest.data), len(pcr.Dgst()))
 		}
-		hash := h.New()
-		if len(replay) != 0 {
-			hash.Write(replay)
+		var next []byte
+		if e.typ == EFIHCRTMEvent {
+			next, err = replay.ExtendHCRTM(hasher, replayed, digest.data)
 		} else {
-			b := make([]byte, h.Size())
-			b[h.Size()-1] = locality
-			hash.Write(b)
+			next, err = replay.Extend(hasher, replayed, digest.data, locality)
 		}
-		hash.Write(digest.data)
-		return hash.Sum(nil), digest.data, nil
+		if err != nil {
+			return nil, nil, err
+		}
+		return next, digest.data, nil
 	}
-	return nil, nil, fmt.Errorf("no event digest matches pcr algorithm: %v", pcr.DgstAlg())
+	return nil, nil, fmt.Errorf("no event digest matches pcr algorithm: %v", alg)
 }
 
 // replayPCR replays the event log for a specific PCR, using pcr and
@@ -363,8 +364,13 @@ func extend(pcr register.MR, replay []byte, e rawEvent, locality byte) (pcrDiges
 // replayed values do not match the final PCR digest, or any event tagged
 // with that PCR does not possess an event digest with the specified algorithm.
 func replayPCR(rawEvents []rawEvent, mr register.MR) ([]Event, bool) {
+	alg := mr.DgstAlg()
+	if !alg.Available() {
+		return nil, false
+	}
 	var (
-		replay    []byte
+		hasher    = alg.New()
+		replayed  []byte
 		outEvents []Event
 		locality  byte
 	)
@@ -379,38 +385,30 @@ func replayPCR(rawEvents []rawEvent, mr register.MR) ([]Event, bool) {
 		// TPM2_Startup() was issued. The initial value of
 		// PCR0 is equal to the locality.
 		if e.typ == eventTypeNoAction {
-			if mr.Idx() == 0 && len(e.data) == 17 && strings.HasPrefix(string(e.data), "StartupLocality") {
-				locality = e.data[len(e.data)-1]
+			if mrIdx == 0 {
+				if loc, ok := replay.StartupLocality(e.data); ok {
+					locality = loc
+				}
 			}
 			continue
 		}
 
-		if e.typ == EFIHCRTMEvent {
-			// Expect HCRTM to be the first event in the register.
-			if len(replay) != 0 {
-				return nil, false
-			}
-
-			// HCRTM resets the PCR to {0, ... 0, 4} prior to extending.
-			replay = append(bytes.Repeat([]byte{0x00}, mr.DgstAlg().Size()-1), byte(0x04))
-		}
-
-		replayValue, digest, err := extend(mr, replay, e, locality)
+		replayValue, digest, err := extend(hasher, mr, replayed, e, locality)
 		if err != nil {
 			return nil, false
 		}
-		replay = replayValue
+		replayed = replayValue
 		outEvents = append(outEvents, Event{
 			sequence: e.sequence,
 			Data:     e.data,
 			Digest:   digest,
 			Index:    mrIdx,
 			Type:     e.typ,
-			hash:     mr.DgstAlg(),
+			hash:     alg,
 		})
 	}
 
-	if len(outEvents) > 0 && !bytes.Equal(replay, mr.Dgst()) {
+	if len(outEvents) > 0 && !bytes.Equal(replayed, mr.Dgst()) {
 		return nil, false
 	}
 	return outEvents, true
