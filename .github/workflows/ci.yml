@@ -90,22 +90,10 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@537aa1903e5d359d0b27dbc19ddd22c5087f3fbc # v3.2.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
-          version: latest
+          version: v2.16.0
           working-directory: ${{ matrix.dir }}
-          args: >
-            -D errcheck
-            -E stylecheck
-            -E goimports
-            -E misspell
-            -E revive
-            -E gofmt
-            -E goimports
-            --exclude-use-default=false
-            --max-same-issues=0
-            --max-issues-per-linter=0
-            --timeout 2m
 
   lintc:
     strategy:

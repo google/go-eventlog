@@ -1,0 +1,132 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License"); you may not
+# use this file except in compliance with the License. You may obtain a copy of
+# the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations under
+# the License.
+
+version: "2"
+
+run:
+  timeout: 2m
+
+linters:
+  default: standard
+  disable:
+    - errcheck
+  enable:
+    - depguard
+    - forbidigo
+    - gosec
+    - misspell
+    - revive
+
+  settings:
+    depguard:
+      rules:
+        weak-crypto:
+          list-mode: lax
+          files:
+            - "!$test"
+          deny:
+            - pkg: "crypto/md5$"
+              desc: "weak cryptographic hash; use SHA-256 or stronger"
+            - pkg: "crypto/sha1$"
+              desc: "weak cryptographic hash; use crypto.SHA1 metadata or SHA-256+"
+            - pkg: "crypto/des$"
+              desc: "obsolete cipher; use crypto/aes or modern AEAD primitives"
+            - pkg: "crypto/dsa$"
+              desc: "obsolete signature algorithm; use crypto/ecdsa or crypto/ed25519"
+            - pkg: "crypto/rc4$"
+              desc: "obsolete stream cipher; use modern AEAD primitives"
+            - pkg: "golang.org/x/crypto/blowfish"
+              desc: "legacy cipher; use modern AEAD primitives"
+            - pkg: "golang.org/x/crypto/cast5"
+              desc: "legacy cipher; use modern AEAD primitives"
+            - pkg: "golang.org/x/crypto/md4"
+              desc: "obsolete cryptographic hash; use SHA-256 or stronger"
+            - pkg: "golang.org/x/crypto/otr"
+              desc: "legacy protocol package"
+            - pkg: "golang.org/x/crypto/ripemd160"
+              desc: "obsolete cryptographic hash; use SHA-256 or stronger"
+            - pkg: "golang.org/x/crypto/tea"
+              desc: "legacy cipher; use modern AEAD primitives"
+            - pkg: "golang.org/x/crypto/twofish"
+              desc: "legacy cipher; use modern AEAD primitives"
+            - pkg: "golang.org/x/crypto/xtea"
+              desc: "legacy cipher; use modern AEAD primitives"
+            - pkg: "golang.org/x/crypto/xts"
+              desc: "legacy disk encryption mode"
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # Staticcheck SA1019 skips Go 1.21+ stdlib deprecations while go.mod
+        # targets go 1.20. Block deprecated crypto/elliptic APIs explicitly
+        # while keeping curve identifiers (P224-P521) available for crypto/ecdsa.
+        - pattern: '^elliptic\.(GenerateKey|Marshal|Unmarshal)$'
+          pkg: '^crypto/elliptic$'
+          msg: "deprecated crypto/elliptic API; use crypto/ecdh or crypto/ecdsa"
+        - pattern: '^elliptic\.(Curve|CurveParams)\.(Add|Double|IsOnCurve|ScalarBaseMult|ScalarMult)$'
+          pkg: '^crypto/elliptic$'
+          msg: "deprecated low-level crypto/elliptic API; use crypto/ecdh or crypto/ecdsa"
+
+    gosec:
+      includes:
+        - G401 # Use of MD5 or SHA-1
+        - G402 # Insecure TLS connection settings
+        - G403 # RSA key length below 2048 bits
+        - G404 # Weak random number generator (math/rand)
+        - G405 # Use of DES or RC4
+        - G406 # Use of deprecated MD4 or RIPEMD-160
+        - G501 # Blocklisted import: crypto/md5
+        - G502 # Blocklisted import: crypto/des
+        - G503 # Blocklisted import: crypto/rc4
+        - G505 # Blocklisted import: crypto/sha1
+        - G506 # Blocklisted import: golang.org/x/crypto/md4
+        - G507 # Blocklisted import: golang.org/x/crypto/ripemd160
+
+    staticcheck:
+      checks:
+        - all
+        - -QF*
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+
+  exclusions:
+    rules:
+      # Test files legitimately exercise SHA-1 TCG event logs and synthetic inputs.
+      - path: _test\.go$
+        linters:
+          - forbidigo
+          - gosec
+      # TCG PC Client and TPM 2.0 event logs require verifying SHA-1 PCR/event
+      # digests in extract.DigestEquals.
+      - path: ^extract/util\.go$
+        linters:
+          - depguard
+        text: "import 'crypto/sha1'"
+      - path: ^extract/util\.go$
+        linters:
+          - gosec
+        text: "^(G401|G505):"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
