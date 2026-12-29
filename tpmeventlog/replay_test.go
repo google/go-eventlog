@@ -699,66 +699,37 @@ func TestEmptyEventlog(t *testing.T) {
 }
 
 func TestParseSecureBootState(t *testing.T) {
+	want := &pb.SecureBootState{
+		Db: &pb.Database{
+			Certs: []*pb.Certificate{
+				{Representation: &pb.Certificate_WellKnown{WellKnown: pb.WellKnownCertificate_MS_THIRD_PARTY_UEFI_CA_2011}},
+				{Representation: &pb.Certificate_WellKnown{WellKnown: pb.WellKnownCertificate_MS_WINDOWS_PROD_PCA_2011}},
+			},
+		},
+		Pk: &pb.Database{
+			Certs: []*pb.Certificate{
+				{Representation: &pb.Certificate_WellKnown{WellKnown: pb.WellKnownCertificate_GCE_DEFAULT_PK}},
+			},
+		},
+		Kek: &pb.Database{
+			Certs: []*pb.Certificate{
+				{Representation: &pb.Certificate_WellKnown{WellKnown: pb.WellKnownCertificate_MS_THIRD_PARTY_KEK_CA_2011}},
+			},
+		},
+		Authority: &pb.Database{},
+	}
+
 	for _, bank := range UbuntuAmdSevGCE.Banks {
-		msState, err := ReplayAndExtract(UbuntuAmdSevGCE.RawLog, bank, extract.Opts{})
-		if err != nil {
-			t.Errorf("failed to parse and replay log: %v", err)
-		}
-		containsWinProdPCA := false
-		contains3PUEFI := false
-		if len(msState.GetSecureBoot().GetDb().GetHashes()) != 0 {
-			t.Error("found hashes in db")
-		}
-		for _, cert := range msState.GetSecureBoot().GetDb().GetCerts() {
-			switch c := cert.GetRepresentation().(type) {
-			case *pb.Certificate_WellKnown:
-				if c.WellKnown == pb.WellKnownCertificate_UNKNOWN {
-					t.Error(("found WellKnownCertificate_UNKNOWN in db"))
-				}
-				if c.WellKnown == pb.WellKnownCertificate_MS_THIRD_PARTY_UEFI_CA_2011 {
-					contains3PUEFI = true
-				} else if c.WellKnown == pb.WellKnownCertificate_MS_WINDOWS_PROD_PCA_2011 {
-					containsWinProdPCA = true
-				}
+		hashName := pb.HashAlgo_name[int32(bank.TCGHashAlgo)]
+		t.Run(hashName, func(t *testing.T) {
+			msState, err := ReplayAndExtract(UbuntuAmdSevGCE.RawLog, bank, extract.Opts{})
+			if err != nil {
+				t.Fatalf("ReplayAndExtract() failed: %v", err)
 			}
-		}
-		if !contains3PUEFI || !containsWinProdPCA {
-			t.Error("expected to see both WinProdPCA and ThirdPartyUEFI certs")
-		}
-
-		if len(msState.GetSecureBoot().GetPk().GetHashes()) != 0 {
-			t.Error("found hashes in pk")
-		}
-		pkCerts := msState.GetSecureBoot().GetPk().GetCerts()
-		if len(pkCerts) != 1 {
-			t.Errorf("expected to see exactly one cert in pk, but found %d", len(pkCerts))
-		} else {
-			switch c := pkCerts[0].GetRepresentation().(type) {
-			case *pb.Certificate_WellKnown:
-				if c.WellKnown != pb.WellKnownCertificate_GCE_DEFAULT_PK {
-					t.Error("expected to see WellKnownCertificate_GCE_DEFAULT_PK in pk got a different well known cert")
-				}
-			default:
-				t.Error("expected to see WellKnownCertificate_GCE_DEFAULT_PK in pk")
+			if diff := cmp.Diff(want, msState.GetSecureBoot(), protocmp.Transform(), protocmp.IgnoreFields(&pb.SecureBootState{}, "dbx")); diff != "" {
+				t.Errorf("ReplayAndExtract() SecureBoot mismatch (-want +got):\n%s", diff)
 			}
-		}
-
-		if len(msState.GetSecureBoot().GetKek().GetHashes()) != 0 {
-			t.Error("found hashes in kek")
-		}
-		kekCerts := msState.GetSecureBoot().GetKek().GetCerts()
-		if len(kekCerts) != 1 {
-			t.Errorf("expected to see exactly one cert in kek, but found %d", len(kekCerts))
-		} else {
-			switch c := kekCerts[0].GetRepresentation().(type) {
-			case *pb.Certificate_WellKnown:
-				if c.WellKnown != pb.WellKnownCertificate_MS_THIRD_PARTY_KEK_CA_2011 {
-					t.Error("expected to see WellKnownCertificate_MS_THIRD_PARTY_KEK_CA_2011 in kek got a different well known cert")
-				}
-			default:
-				t.Error("expected to see WellKnownCertificate_MS_THIRD_PARTY_KEK_CA_2011 in kek")
-			}
-		}
+		})
 	}
 }
 
